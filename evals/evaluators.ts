@@ -18,7 +18,7 @@ const judgeSchema = z.object({
   reason: z.string().describe("Brief explanination for the score")
 });
 
-export const llmJudge = async (output: MultiTurnResult, target: MultiTurnResult) => {
+export const llmJudge = async (output: MultiTurnResult, target: MultiTurnTarget) => {
   const result = await generateObject({
     model: openai("gpt-5.1"),
     schema: judgeSchema,
@@ -40,8 +40,22 @@ Scoring criteria:
 - 4-6: Response partially addresses the task
 - 1-3: Response is mostly incorrect or irrelevant`,
       },
+      { // this is the query for the judge LLM
+        role: "user",
+        content: `Task: ${target.originalTask}
+        
+        Tools called: ${JSON.stringify(output.toolsUsed)}
+        Tool Results provided: ${JSON.stringify(target.mockToolResults)}
+
+        Agent's final answer: 
+        ${output.text}
+
+        Evaluate if this reponse correctly uses tool results to answer the task
+        `,
+      }
     ]
   })
+  return result.object.score / 10
 }
 
 export function toolsSelected(

@@ -1,4 +1,4 @@
-import { generateText, stepCountIs, tool, type ToolSet } from "ai";
+import { generateText, stepCountIs, tool, type ModelMessage, type ToolSet } from "ai";
 import { openai } from "@ai-sdk/openai";
 import { z } from "zod"
 import type {
@@ -7,7 +7,8 @@ import type {
   MultiTurnEvalData,
   MultiTurnResult,
 } from "./types.ts";
-import { buildMessages } from "./utils.ts";
+import { buildMessages, buildMockedTools } from "./utils.ts";
+import { SYSTEM_PROMPT } from "../src/agent/system/prompt.ts";
 
 /**
  * !!!!
@@ -89,5 +90,52 @@ export const singleTurnExecuter = async (data: EvalData) => {
     toolCalls,
     toolNames,
     selectedAny: toolNames.length > 0
+  }
+}
+
+export const multiTurnExecuterWithMocks = async (data: MultiTurnEvalData) => {
+  const tools = buildMockedTools(data.mockTools)
+  const messages: ModelMessage[] = [
+    {role: "system", content: SYSTEM_PROMPT},
+    {role: "user", content: data.prompt!}
+  ]
+
+  // generate test handles to loop internally insteade of giving a iterable like generateStream
+  const result = await generateText({
+    model: openai(data.config?.model ?? "gpt-5-mini"),
+    messages,
+    tools,
+    stopWhen: stepCountIs(data.config?.maxSteps ?? 20)
+  })
+
+  const allToolcalls: string[] = []
+  const steps = result.steps.map(step => {
+    const stepToolCalls = (step.toolCalls ?? []).map(tc => {
+      allToolcalls.push(tc.toolName)
+      return {
+        toolName: tc.toolName,
+        args: "args" in tc ? tc.args : {}
+      }
+    })
+
+     const stepToolResults = (step.staticToolResults?? []).map(tr => {
+      return {
+        toolName: tr.toolName,
+        args: "results" in tr ? tr.results : tr
+      }
+    })
+    return {
+      toolCalls: stepToolCalls.length > 0 ? stepToolCalls : undefined,
+      toolResults: stepToolResults.length > 0 ? stepToolResults : undefined,
+      text: step.text || undefined // in final step there will text only no tool call
+    }
+  })
+  const toolsUsed = [new Set(allToolcalls)];
+  return {
+    text: result.text,
+    steps,
+    tools,
+    toolsUsed,
+    toolCallOrder: allToolcalls
   }
 }
