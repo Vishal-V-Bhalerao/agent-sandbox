@@ -8,6 +8,7 @@ import { getTracer, Laminar } from "@lmnr-ai/lmnr";
 import type { AgentCallbacks, ToolCallInfo } from "../types.ts";
 import { filterCompatibleMessages } from "./system/filterMessages.ts";
 import { executeTool } from "../agent/executeTool.ts";
+import { estimateMessagesTokens, getModelLimits, isOverThreshold, calculateUsagePercentage, compactConversation, DEFAULT_THRESHOLD } from "./context/index.ts";
 
 const MODEL_NAME = "gpt-5-mini";
 
@@ -21,15 +22,21 @@ export async function runAgent(
   callbacks: AgentCallbacks,
 ): Promise<ModelMessage[]> {
 
+  const modelLimits = getModelLimits(MODEL_NAME);
   // !!! creating combined message list with chat history, system promt and curent user prompt
   console.log("conversation history", conversationHistory);
   const workingHistory = conversationHistory //filterCompatibleMessages(conversationHistory);
   console.log("filtered history", workingHistory);
-  const messages: ModelMessage[] = [
+  let messages: ModelMessage[] = [
     { role: "system", content: SYSTEM_PROMPT },
     ...workingHistory,
     { role: "user", content: userMessage }
   ]
+
+  const estimatedTokens = estimateMessagesTokens(messages)
+  if(isOverThreshold(estimatedTokens.total, modelLimits.contextWindow)){
+    messages = await compactConversation(workingHistory, MODEL_NAME)
+  }
 
   let fullMessage = "";
   /// !!! while loop to keep the agent loop runnning, only break when final result is returned or error occured
@@ -45,6 +52,19 @@ export async function runAgent(
       }
     })
 
+    const reportTokenUsage = () => {
+      if(callbacks.onTokenUsage) {
+        const usage = estimateMessagesTokens(messages)
+        callbacks.onTokenUsage({
+          inputTokens: usage.input,
+          outputTokens: usage.output,
+          totalTokens: usage.total,
+          contextWindow: modelLimits.contextWindow,
+          threshold: DEFAULT_THRESHOLD,
+          percentage: calculateUsagePercentage(usage.total, modelLimits.contextWindow)
+        })
+      }
+    }
     let currentMessage = ""
     const toolCalls: ToolCallInfo[] = []
     let streamError: Error | null = null
@@ -85,12 +105,18 @@ export async function runAgent(
     if (finnishReason != "tool-calls" || toolCalls.length === 0) {
       const responseMessage = await result.response;
       messages.push(...responseMessage.messages)
+      reportTokenUsage()
       break;
     }
     const responseMessage = await result.response;
     messages.push(...responseMessage.messages)
-
+    let rejected = false
     for(const tool of toolCalls) {
+      const approved = await callbacks.onToolApproval(tool.toolName, tool.args)
+      if(!approved) {
+        rejected = true
+        break;
+      }
       const result = await executeTool(tool.toolName, tool.args)
       callbacks.onToolCallEnd(tool.toolName, result)
       messages.push({
@@ -104,6 +130,11 @@ export async function runAgent(
           }
         ]
       })
+      reportTokenUsage()
+    }
+    if(rejected) {
+      fullMessage = "Tool call rejected by user."
+      break;
     }
   }
   callbacks.onComplete(fullMessage)
