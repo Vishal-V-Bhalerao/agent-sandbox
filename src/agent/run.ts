@@ -110,8 +110,13 @@ export async function runAgent(
     }
     const responseMessage = await result.response;
     messages.push(...responseMessage.messages)
-
+    let rejected = false
     for(const tool of toolCalls) {
+      const approved = await callbacks.onToolApproval(tool.toolName, tool.args)
+      if(!approved) {
+        rejected = true
+        break;
+      }
       const result = await executeTool(tool.toolName, tool.args)
       callbacks.onToolCallEnd(tool.toolName, result)
       messages.push({
@@ -126,6 +131,10 @@ export async function runAgent(
         ]
       })
       reportTokenUsage()
+    }
+    if(rejected) {
+      fullMessage = "Tool call rejected by user."
+      break;
     }
   }
   callbacks.onComplete(fullMessage)
